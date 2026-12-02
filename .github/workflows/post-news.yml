@@ -48,7 +48,5 @@ jobs:
         run: node index.mjs
         env:
           TWOSOMEONE_BOT_API_KEY: ${{ secrets.TWOSOMEONE_BOT_API_KEY }}
-          # 主域的国内 CDN 会拦截 GitHub runner 的海外 IP，走 API 中转域名
-          TWOSOMEONE_BASE_URL: https://api.2some.ren
           DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
           MAX_POSTS_PER_RUN: "1"
