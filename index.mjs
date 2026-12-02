@@ -31,9 +31,11 @@ if (!BOT_KEY) {
   process.exit(2);
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 // ---------- 平台 API ----------
 
-async function api(path, { method = "GET", json } = {}) {
+async function api(path, { method = "GET", json } = {}, retried = false) {
   const res = await fetch(new URL(path, BASE_URL), {
     method,
     headers: {
@@ -42,17 +44,22 @@ async function api(path, { method = "GET", json } = {}) {
     },
     body: json !== undefined ? JSON.stringify(json) : undefined,
   });
+  if (res.status === 429 && !retried) {
+    const waitSec = Math.min(Number(res.headers.get("retry-after")) || 30, 120);
+    console.warn(`⚠ ${method} ${path} 被限流，${waitSec}s 后重试一次`);
+    await sleep(waitSec * 1000);
+    return api(path, { method, json }, true);
+  }
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body?.success === false) {
-    throw new Error(`${method} ${path} 失败 (${res.status}): ${body?.error ?? "unknown"}`);
+    throw new Error(`${method} ${path} 失败 (${res.status}): ${body?.error ?? body?.message ?? "unknown"}`);
   }
   return body;
 }
 
 /** 验证 runtime key 并返回 bot 身份 */
 async function preflight() {
-  const session = await api("/api/auth/get-session");
-  const user = session?.user;
+  const { user } = await api("/api/v1/bots/me");
   if (!user?.id || user.accountType !== "bot") {
     throw new Error("提供的 key 不是 bot runtime key（accountType != bot）");
   }
@@ -101,9 +108,14 @@ function sanitize(text) {
   return text.replaceAll("@", "＠").replace(/\s+/g, " ").trim();
 }
 
+function truncate(text, max) {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
 function composeContent(item) {
-  const header = `【${sanitize(item.source)}】${sanitize(item.title)}`;
   const link = item.link;
+  // 链接是去重依据，必须完整保留：超长标题只截标题，不截链接
+  const header = truncate(`【${sanitize(item.source)}】${sanitize(item.title)}`, MAX_CONTENT_LEN - link.length - 2);
   // 预留 header + 两组空行 + link 之后的余量给摘要
   const budget = MAX_CONTENT_LEN - header.length - link.length - 4; // 4 = 两组 "\n\n"
   let summary = sanitize(item.summary);
@@ -112,13 +124,10 @@ function composeContent(item) {
   } else {
     summary = "";
   }
-  const parts = [header, summary, link].filter(Boolean);
-  return parts.join("\n\n").slice(0, MAX_CONTENT_LEN);
+  return [header, summary, link].filter(Boolean).join("\n\n");
 }
 
 // ---------- 主流程 ----------
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main() {
   const bot = await preflight();
@@ -137,6 +146,9 @@ async function main() {
       console.warn(`⚠ 源「${feeds[i].name}」拉取失败：${result.reason?.message ?? result.reason}`);
     }
   });
+  if (results.every((result) => result.status === "rejected")) {
+    throw new Error("所有 RSS 源都拉取失败");
+  }
   console.log(`共拉取 ${items.length} 条候选`);
 
   // 只保留新鲜条目（含缺少 pubDate 的条目一律丢弃，避免倾倒历史存档）
@@ -151,10 +163,12 @@ async function main() {
     if (!seen(item.link) && !unseenByLink.has(item.link)) unseenByLink.set(item.link, item);
   }
 
-  // 按发布时间升序（先发旧的），单次最多 MAX_POSTS_PER_RUN 条
+  // 源轮转：最近发得少的源优先，同源内取最新；单次最多 MAX_POSTS_PER_RUN 条
+  const postedCount = (source) =>
+    recentContents.filter((content) => content.startsWith(`【${sanitize(source)}】`)).length;
   const queue = [...unseenByLink.values()]
-    .sort((a, b) => a.publishedAt - b.publishedAt)
-    .slice(-MAX_POSTS_PER_RUN);
+    .sort((a, b) => postedCount(a.source) - postedCount(b.source) || b.publishedAt - a.publishedAt)
+    .slice(0, MAX_POSTS_PER_RUN);
 
   if (queue.length === 0) {
     console.log("没有需要发布的新内容，本次结束");

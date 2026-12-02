@@ -15,11 +15,22 @@ concurrency:
   group: post-news
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  actions: write
+
 jobs:
   post:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # 公开仓库 60 天无提交会被 GitHub 停用定时任务；每次运行重新 enable 以重置计时
+      - name: Keep schedule alive
+        continue-on-error: true
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/post-news.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - uses: actions/checkout@v5
 
       - uses: pnpm/action-setup@v4
