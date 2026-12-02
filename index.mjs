@@ -52,15 +52,14 @@ async function api(path, { method = "GET", json } = {}, retried = false) {
   }
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body?.success === false) {
-    throw new Error(`${method} ${path} 失败 (${res.status}): ${body?.error ?? "unknown"}`);
+    throw new Error(`${method} ${path} 失败 (${res.status}): ${body?.error ?? body?.message ?? "unknown"}`);
   }
   return body;
 }
 
 /** 验证 runtime key 并返回 bot 身份 */
 async function preflight() {
-  const session = await api("/api/auth/get-session");
-  const user = session?.user;
+  const { user } = await api("/api/v1/bots/me");
   if (!user?.id || user.accountType !== "bot") {
     throw new Error("提供的 key 不是 bot runtime key（accountType != bot）");
   }
